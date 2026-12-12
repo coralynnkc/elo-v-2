@@ -19,3 +19,6 @@ CLAUDE.md
 
 # OS
 .DS_Store
+
+# Disk cache of fitted past-season debater ratings (pipeline.carried_debaters_cached)
+coding/.cache/

@@ -1068,6 +1068,64 @@ def carried_debaters(season: str, load, cache: dict | None = None) -> dict[str, 
     return cache[key]
 
 
+DISK_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.cache')
+
+
+def _disk_fingerprint(season: str, load) -> str:
+    """What carried_debaters(season) depends on: this file and run.py, every season's
+    data files (name, size, mtime), the SEASONS config, the module's constants (evaluate.py
+    retunes some), and which loader was passed. Any change means a refit."""
+    import hashlib
+    h = hashlib.sha256()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for src in ('pipeline.py', 'run.py'):
+        path = os.path.join(here, src)
+        if os.path.exists(path):
+            h.update(open(path, 'rb').read())
+    for name in sorted(SEASONS):
+        data_dir = os.path.join(here, SEASONS[name]['data_dir'])
+        for f in sorted(glob.glob(os.path.join(data_dir, '*'))):
+            st = os.stat(f)
+            h.update(f'{os.path.basename(f)}:{st.st_size}:{st.st_mtime_ns}'.encode())
+    h.update(repr(sorted((k, repr(v)) for k, v in SEASONS.items())).encode())
+    consts = sorted((k, repr(v)) for k, v in globals().items()
+                    if k.isupper() and isinstance(v, (int, float, str)))
+    h.update(repr(consts).encode())
+    h.update(f'{season}|{getattr(load, "__module__", "")}.{getattr(load, "__qualname__", "")}'.encode())
+    return h.hexdigest()[:16]
+
+
+def carried_debaters_cached(season: str, load, cache: dict) -> dict[str, ttt.Gaussian]:
+    """carried_debaters, with the fitted chain kept on disk in coding/.cache/.
+
+    Refitting every past season takes about 30 s and gives the same answer until a data
+    file, the code or a constant changes (all part of the cache key), so run.py and the
+    hub's bubble_sim.py load it instead. Fills `cache` exactly as carried_debaters would.
+    ELO_NO_DISK_CACHE=1 turns it off."""
+    import pickle
+    if ('carried', season) in cache or os.environ.get('ELO_NO_DISK_CACHE'):
+        return carried_debaters(season, load, cache)
+    path = os.path.join(DISK_CACHE_DIR, f'carried-{season}-{_disk_fingerprint(season, load)}.pkl')
+    if os.path.exists(path):
+        try:
+            with open(path, 'rb') as f:
+                saved = pickle.load(f)
+            for k, v in saved.items():
+                cache.setdefault(k, v)
+            return cache[('carried', season)]
+        except Exception:
+            pass  # unreadable cache: refit below
+    out = carried_debaters(season, load, cache)
+    os.makedirs(DISK_CACHE_DIR, exist_ok=True)
+    for old in glob.glob(os.path.join(DISK_CACHE_DIR, f'carried-{season}-*.pkl')):
+        os.remove(old)
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        pickle.dump(dict(cache), f)
+    os.replace(tmp, path)
+    return out
+
+
 def debater_experience(season: str, load, cache: dict | None = None) -> dict[str, int]:
     """Debater -> how many consecutive seasons, ending with this one, they were rated in.
     The data starts in 2020-21, so this counts seasons seen, not years debated."""
